@@ -139,6 +139,14 @@ class LiftingLine(ExplicitAnalysis):
             Union[float, np.ndarray]
         ]  # An [x, y, z] list of moments about geometry axes [Nm]
 
+        # MODIFICATION
+        y_centers: np.ndarray = None    # Spanwise location of panel centers [m]
+        CL_local: np.ndarray = None     # Local lift coefficient [-]
+        CD_local: np.ndarray = None     # Local drag coefficient [-]
+        CM_local: np.ndarray = None     # Local moment coefficient [-]
+        chords: np.ndarray = None       # Local chord lengths [m]
+        CL_max_local: np.ndarray = None # Local max lift coefficient [-]
+
         def __repr__(self):
             F_w = self.F_w
             M_b = self.M_b
@@ -810,6 +818,29 @@ class LiftingLine(ExplicitAnalysis):
         CDs = np.array([aero["CD"] for aero in aeros])
         CMs = np.array([aero["CM"] for aero in aeros])
 
+        #MODIFICATION
+        if self.verbose:
+            print("Calculating local CL_max values...")
+            
+        CL_maxs = []
+        
+        # We sweep alpha from 0 to 25 degrees to find the peak CL for each section
+        # This accounts for the local Reynolds number of every panel.
+        sweep_alphas = np.linspace(0, 25, 26) 
+        
+        for i, af in enumerate(airfoils):
+            # Ask NeuralFoil for the polar at this specific Re and Mach
+            sweep_aero = af.get_aero_from_neuralfoil(
+                alpha=sweep_alphas,
+                Re=Res[i], 
+                mach=machs[i],
+                model_size=self.model_size,
+            )
+            # Find the maximum CL from the sweep
+            CL_maxs.append(np.max(sweep_aero["CL"]))
+            
+        CL_maxs = np.array(CL_maxs)
+
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments
         # Governing Equation: The force on a straight, small vortex filament is F = rho * cross(V, l) * gamma,
@@ -890,6 +921,14 @@ class LiftingLine(ExplicitAnalysis):
             op_point=self.op_point,
             F_g=force_total_geometry,
             M_g=moment_total_geometry,
+            
+            #MODIFICATION
+            y_centers=self.vortex_centers[:, 1], # Extract y-coordinates
+            CL_local=CLs,
+            CD_local=CDs,
+            CM_local=CMs,
+            chords=self.chords,
+            CL_max_local=CL_maxs
         )
 
     def get_induced_velocity_at_points(
