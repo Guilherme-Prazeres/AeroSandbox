@@ -22,6 +22,40 @@ def wide(array):
     return np.reshape(array, (1, -1))
 
 
+# FORK CHANGE (Guilherme-Prazeres): NeuralFoil vectorized across the panels. Panels with the same
+# airfoil and control surfaces go to NeuralFoil in one call, instead of one call per panel.
+def _neuralfoil_by_airfoil(airfoils, control_surfaces, alpha, Re, mach, model_size):
+    """
+    NeuralFoil aero of each panel i at alpha[i, :], Re[i] and mach[i] (alpha: one row per panel,
+    any number of angles). Returns {"CL", "CD", "CM"}, arrays shaped like alpha.
+    """
+    alpha = np.atleast_2d(np.asarray(alpha, dtype=float))
+    n_alpha = alpha.shape[1]
+    Re = np.ravel(np.asarray(Re, dtype=float))
+    mach = np.ravel(np.asarray(mach, dtype=float))
+    out = {key: np.zeros(alpha.shape) for key in ("CL", "CD", "CM")}
+
+    groups = {}  # (airfoil coordinates, control surfaces) -> panel indices
+    for i, (af, surfs) in enumerate(zip(airfoils, control_surfaces)):
+        key = (np.asarray(af.coordinates).tobytes(),
+               tuple((float(s.hinge_point), float(s.deflection)) for s in surfs))
+        groups.setdefault(key, []).append(i)
+
+    for idx in groups.values():
+        idx = np.array(idx)
+        aero = airfoils[idx[0]].get_aero_from_neuralfoil(
+            alpha=alpha[idx].ravel(),
+            Re=np.repeat(Re[idx], n_alpha),
+            mach=np.repeat(mach[idx], n_alpha),
+            control_surfaces=control_surfaces[idx[0]],
+            model_size=model_size,
+        )
+        for key in out:
+            out[key][idx] = np.reshape(aero[key], (len(idx), n_alpha))
+    return out
+# END FORK CHANGE
+
+
 class LiftingLine(ExplicitAnalysis):
     """
     An implicit aerodynamics analysis based on lifting line theory, with modifications for nonzero sweep
@@ -139,13 +173,14 @@ class LiftingLine(ExplicitAnalysis):
             Union[float, np.ndarray]
         ]  # An [x, y, z] list of moments about geometry axes [Nm]
 
-        # MODIFICATION
+        # FORK CHANGE (Guilherme-Prazeres): spanwise results per panel, for the stall check
         y_centers: np.ndarray = None    # Spanwise location of panel centers [m]
         CL_local: np.ndarray = None     # Local lift coefficient [-]
         CD_local: np.ndarray = None     # Local drag coefficient [-]
         CM_local: np.ndarray = None     # Local moment coefficient [-]
         chords: np.ndarray = None       # Local chord lengths [m]
         CL_max_local: np.ndarray = None # Local max lift coefficient [-]
+        # END FORK CHANGE
 
         def __repr__(self):
             F_w = self.F_w
@@ -725,16 +760,11 @@ class LiftingLine(ExplicitAnalysis):
         # ]
 
         ### OVERWRITE CL pre-calculation with more theory-based CLa (improves Cma prediction accuracy due to FD error)
-        CLs_at_alpha_geometric = [
-            af.get_aero_from_neuralfoil(
-                alpha=alpha_geometrics[i],
-                Re=Res[i],
-                mach=machs[i],
-                control_surfaces=control_surfaces[i],
-                model_size=self.model_size,
-            )["CL"]
-            for i, af in enumerate(airfoils)
-        ]
+        # FORK CHANGE (Guilherme-Prazeres): one NeuralFoil call per airfoil (_neuralfoil_by_airfoil)
+        CLs_at_alpha_geometric = list(_neuralfoil_by_airfoil(
+            airfoils, control_surfaces, tall(alpha_geometrics), Res, machs, self.model_size,
+        )["CL"])
+        # END FORK CHANGE
 
         CLas = 2 * np.pi * np.ones(len(CLs_at_alpha_geometric))
 
@@ -804,42 +834,25 @@ class LiftingLine(ExplicitAnalysis):
 
         alphas = tall(alpha_geometrics) + tall(alpha_induced)
 
-        aeros = [
-            af.get_aero_from_neuralfoil(
-                alpha=alphas[i],
-                Re=Res[i],
-                mach=machs[i],
-                control_surfaces=control_surfaces[i],
-                model_size=self.model_size,
-            )
-            for i, af in enumerate(airfoils)
-        ]
-        CLs = np.array([aero["CL"] for aero in aeros])
-        CDs = np.array([aero["CD"] for aero in aeros])
-        CMs = np.array([aero["CM"] for aero in aeros])
+        # FORK CHANGE (Guilherme-Prazeres): one NeuralFoil call per airfoil (_neuralfoil_by_airfoil)
+        aeros = _neuralfoil_by_airfoil(airfoils, control_surfaces, alphas, Res, machs, self.model_size)
+        CLs = aeros["CL"]
+        CDs = aeros["CD"]
+        CMs = aeros["CM"]
+        # END FORK CHANGE
 
-        #MODIFICATION
+        # FORK CHANGE (Guilherme-Prazeres): local CL_max of each panel, the peak of its polar from
+        # 0 to 25 deg at the panel's Re and Mach; all panels in one NeuralFoil call per airfoil
         if self.verbose:
             print("Calculating local CL_max values...")
-            
-        CL_maxs = []
-        
-        # We sweep alpha from 0 to 25 degrees to find the peak CL for each section
-        # This accounts for the local Reynolds number of every panel.
-        sweep_alphas = np.linspace(0, 25, 26) 
-        
-        for i, af in enumerate(airfoils):
-            # Ask NeuralFoil for the polar at this specific Re and Mach
-            sweep_aero = af.get_aero_from_neuralfoil(
-                alpha=sweep_alphas,
-                Re=Res[i], 
-                mach=machs[i],
-                model_size=self.model_size,
-            )
-            # Find the maximum CL from the sweep
-            CL_maxs.append(np.max(sweep_aero["CL"]))
-            
-        CL_maxs = np.array(CL_maxs)
+
+        sweep_alphas = np.linspace(0, 25, 26)
+        sweep_aero = _neuralfoil_by_airfoil(
+            airfoils, [[] for _ in airfoils], np.tile(wide(sweep_alphas), (len(airfoils), 1)),
+            Res, machs, self.model_size,
+        )
+        CL_maxs = np.max(sweep_aero["CL"], axis=1)
+        # END FORK CHANGE
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments
@@ -921,14 +934,15 @@ class LiftingLine(ExplicitAnalysis):
             op_point=self.op_point,
             F_g=force_total_geometry,
             M_g=moment_total_geometry,
-            
-            #MODIFICATION
+
+            # FORK CHANGE (Guilherme-Prazeres): spanwise results per panel, for the stall check
             y_centers=self.vortex_centers[:, 1], # Extract y-coordinates
             CL_local=CLs,
             CD_local=CDs,
             CM_local=CMs,
             chords=self.chords,
             CL_max_local=CL_maxs
+            # END FORK CHANGE
         )
 
     def get_induced_velocity_at_points(
