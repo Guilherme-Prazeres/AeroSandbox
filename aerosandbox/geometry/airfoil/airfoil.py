@@ -204,6 +204,9 @@ class Airfoil(Polygon):
         N2: float = 1.0,
         normalize_coordinates: bool = True,
         use_leading_edge_modification: bool = True,
+        # FORK CHANGE (Guilherme-Prazeres): set the trailing-edge thickness (y/c) instead of the fitted one
+        TE_thickness: float = None,
+        # END FORK CHANGE
     ) -> "KulfanAirfoil":
         from aerosandbox.geometry.airfoil.kulfan_airfoil import KulfanAirfoil
         from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
@@ -222,7 +225,9 @@ class Airfoil(Polygon):
             lower_weights=parameters["lower_weights"],
             upper_weights=parameters["upper_weights"],
             leading_edge_weight=parameters["leading_edge_weight"],
-            TE_thickness=parameters["TE_thickness"],
+            # FORK CHANGE (Guilherme-Prazeres): the given trailing-edge thickness, else the fitted one
+            TE_thickness=parameters["TE_thickness"] if TE_thickness is None else TE_thickness,
+            # END FORK CHANGE
             N1=N1,
             N2=N2,
         )
