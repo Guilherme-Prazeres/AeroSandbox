@@ -24,10 +24,12 @@ def wide(array):
 
 # FORK CHANGE (Guilherme-Prazeres): NeuralFoil vectorized across the panels. Panels with the same
 # airfoil and control surfaces go to NeuralFoil in one call, instead of one call per panel.
-def _neuralfoil_by_airfoil(airfoils, control_surfaces, alpha, Re, mach, model_size):
+def _neuralfoil_by_airfoil(airfoils, control_surfaces, alpha, Re, mach, model_size,
+                           n_crit=9.0, xtr_upper=1.0, xtr_lower=1.0):
     """
     NeuralFoil aero of each panel i at alpha[i, :], Re[i] and mach[i] (alpha: one row per panel,
-    any number of angles). Returns {"CL", "CD", "CM"}, arrays shaped like alpha.
+    any number of angles), with the transition settings n_crit, xtr_upper and xtr_lower.
+    Returns {"CL", "CD", "CM"}, arrays shaped like alpha.
     """
     alpha = np.atleast_2d(np.asarray(alpha, dtype=float))
     n_alpha = alpha.shape[1]
@@ -49,6 +51,9 @@ def _neuralfoil_by_airfoil(airfoils, control_surfaces, alpha, Re, mach, model_si
             mach=np.repeat(mach[idx], n_alpha),
             control_surfaces=control_surfaces[idx[0]],
             model_size=model_size,
+            n_crit=n_crit,
+            xtr_upper=xtr_upper,
+            xtr_lower=xtr_lower,
         )
         for key in out:
             out[key][idx] = np.reshape(aero[key], (len(idx), n_alpha))
@@ -92,6 +97,11 @@ class LiftingLine(ExplicitAnalysis):
         ] = np.cosspace,
         vortex_core_radius: float = 1e-8,
         align_trailing_vortices_with_wind: bool = False,
+        # FORK CHANGE (Guilherme-Prazeres): transition settings of the panels' NeuralFoil polars
+        n_crit: float = 9.0,
+        xtr_upper: float = 1.0,
+        xtr_lower: float = 1.0,
+        # END FORK CHANGE
     ):
         """
         Initializes and conducts a LiftingLine analysis.
@@ -129,6 +139,9 @@ class LiftingLine(ExplicitAnalysis):
         self.spanwise_spacing_function = spanwise_spacing_function
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
+        # FORK CHANGE (Guilherme-Prazeres): transition settings of the panels' NeuralFoil polars
+        self.transition = dict(n_crit=n_crit, xtr_upper=xtr_upper, xtr_lower=xtr_lower)
+        # END FORK CHANGE
 
         ### Determine whether you should run the problem as symmetric
         self.run_symmetric = False
@@ -763,6 +776,7 @@ class LiftingLine(ExplicitAnalysis):
         # FORK CHANGE (Guilherme-Prazeres): one NeuralFoil call per airfoil (_neuralfoil_by_airfoil)
         CLs_at_alpha_geometric = list(_neuralfoil_by_airfoil(
             airfoils, control_surfaces, tall(alpha_geometrics), Res, machs, self.model_size,
+            **self.transition,
         )["CL"])
         # END FORK CHANGE
 
@@ -835,7 +849,8 @@ class LiftingLine(ExplicitAnalysis):
         alphas = tall(alpha_geometrics) + tall(alpha_induced)
 
         # FORK CHANGE (Guilherme-Prazeres): one NeuralFoil call per airfoil (_neuralfoil_by_airfoil)
-        aeros = _neuralfoil_by_airfoil(airfoils, control_surfaces, alphas, Res, machs, self.model_size)
+        aeros = _neuralfoil_by_airfoil(airfoils, control_surfaces, alphas, Res, machs, self.model_size,
+                                       **self.transition)
         CLs = aeros["CL"]
         CDs = aeros["CD"]
         CMs = aeros["CM"]
@@ -849,7 +864,7 @@ class LiftingLine(ExplicitAnalysis):
         sweep_alphas = np.linspace(0, 25, 26)
         sweep_aero = _neuralfoil_by_airfoil(
             airfoils, [[] for _ in airfoils], np.tile(wide(sweep_alphas), (len(airfoils), 1)),
-            Res, machs, self.model_size,
+            Res, machs, self.model_size, **self.transition,
         )
         CL_maxs = np.max(sweep_aero["CL"], axis=1)
         # END FORK CHANGE
